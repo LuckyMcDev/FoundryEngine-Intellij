@@ -10,14 +10,17 @@ import java.util.Properties
  * `<project>/.foundryengine/instance.properties`.
  *
  * @property modsPath absolute path of the mods folder whose jars go on the classpath
- * @property bundlesDir bundles deploy folder; blank means the Gradle default (run/FoundryEngine/bundles)
+ * @property foundryDir the main FoundryEngine folder; sub-folders like `bundles` and `.cache/libraries`
+ *                      are derived from here. Blank means the Gradle default (run/FoundryEngine).
  * @property modJars selected jar file names inside [modsPath]
+ * @property libraryJars selected library jar paths relative to the library cache folder
  * @property prismExe optional path to the Prism Launcher executable (blank = auto-detect)
  */
 class FoundryConfig(
     var modsPath: String = "",
-    var bundlesDir: String = "",
+    var foundryDir: String = "",
     var modJars: List<String> = emptyList(),
+    var libraryJars: List<String> = emptyList(),
     var prismExe: String = "",
 ) {
 
@@ -28,10 +31,11 @@ class FoundryConfig(
 
         val props = Properties()
         props.setProperty("modsPath", modsPath.replace('\\', '/'))
-        if (bundlesDir.isNotBlank()) {
-            props.setProperty("bundlesDir", bundlesDir.replace('\\', '/'))
+        if (foundryDir.isNotBlank()) {
+            props.setProperty("foundryDir", foundryDir.replace('\\', '/'))
         }
         props.setProperty("modJars", modJars.joinToString(","))
+        props.setProperty("libraryJars", libraryJars.joinToString(","))
         if (prismExe.isNotBlank()) {
             props.setProperty("prismExe", prismExe.replace('\\', '/'))
         }
@@ -57,10 +61,27 @@ class FoundryConfig(
                 return FoundryConfig()
             }
 
+            var foundryDir = props.getProperty("foundryDir", "")
+            if (foundryDir.isBlank()) {
+                val oldBundles = props.getProperty("bundlesDir", "").trim()
+                if (oldBundles.isNotEmpty()) {
+                    val name = try { Path.of(oldBundles).fileName?.toString() } catch (e: Exception) { null }
+                    foundryDir = if (name == "bundles") {
+                        Path.of(oldBundles).parent?.toString() ?: ""
+                    } else {
+                        oldBundles
+                    }
+                }
+            }
+
             return FoundryConfig(
                 modsPath = props.getProperty("modsPath", ""),
-                bundlesDir = props.getProperty("bundlesDir", ""),
+                foundryDir = foundryDir,
                 modJars = props.getProperty("modJars", "")
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() },
+                libraryJars = props.getProperty("libraryJars", "")
                     .split(",")
                     .map { it.trim() }
                     .filter { it.isNotEmpty() },

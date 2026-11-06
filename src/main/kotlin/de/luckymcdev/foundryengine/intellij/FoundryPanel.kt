@@ -47,15 +47,21 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
     private val status = JBLabel()
     private val instances = ComboBox<InstanceDetector.Candidate>()
     private val modsPath = TextFieldWithBrowseButton()
-    private val bundlesDir = TextFieldWithBrowseButton()
+    private val foundryDir = TextFieldWithBrowseButton()
     private val prismExe = TextFieldWithBrowseButton()
+
     private val jarList = CheckBoxList<String>()
     private val jarNames = mutableListOf<String>()
+
+    private val libraryList = CheckBoxList<String>()
+    private val libraryNames = mutableListOf<String>()
+
     private val runButton = JButton()
 
     private var detected: List<InstanceDetector.Candidate> = emptyList()
     private var adjusting = false
     private var pendingSelection: List<String>? = null
+    private var pendingLibrarySelection: List<String>? = null
 
     init {
         modsPath.addBrowseFolderListener(
@@ -63,17 +69,18 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
             FileChooserDescriptorFactory.createSingleFolderDescriptor()
                 .withTitle(FoundryBundle.message("chooser.mods")),
         )
-        bundlesDir.addBrowseFolderListener(
+        foundryDir.addBrowseFolderListener(
             project,
             FileChooserDescriptorFactory.createSingleFolderDescriptor()
-                .withTitle(FoundryBundle.message("chooser.bundles")),
+                .withTitle(FoundryBundle.message("chooser.foundry")),
         )
         prismExe.addBrowseFolderListener(
             project,
             FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor()
                 .withTitle(FoundryBundle.message("chooser.prism")),
         )
-        (bundlesDir.textField as? JBTextField)?.emptyText?.text = FoundryBundle.message("field.bundles.hint")
+
+        (foundryDir.textField as? JBTextField)?.emptyText?.text = FoundryBundle.message("field.foundry.hint")
         (prismExe.textField as? JBTextField)?.emptyText?.text = FoundryBundle.message("field.prism.hint")
 
         modsPath.textField.document.addDocumentListener(object : DocumentAdapter() {
@@ -87,6 +94,15 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
         prismExe.textField.document.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(e: DocumentEvent) = updateRunButton()
         })
+
+        foundryDir.textField.document.addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(e: DocumentEvent) {
+                if (!adjusting) {
+                    rescanLibraries()
+                }
+            }
+        })
+
         instances.addActionListener {
             val candidate = instances.selectedItem as? InstanceDetector.Candidate
             if (!adjusting && candidate != null) {
@@ -95,9 +111,12 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
         }
         runButton.addActionListener { runClient() }
 
-        val instanceRow = row(instances, button("button.detect") { detect() })
-        val bundlesRow = row(bundlesDir, button("button.use.instance") { useInstanceBundlesDir() })
         val jarScroll = JBScrollPane(jarList).also { it.preferredSize = Dimension(0, JBUI.scale(160)) }
+        val libraryScroll = JBScrollPane(libraryList).also { it.preferredSize = Dimension(0, JBUI.scale(120)) }
+
+        val instanceRow = row(instances, button("button.detect") { detect() })
+        val foundryRow = row(foundryDir, button("button.use.instance") { useInstanceFoundryDir() })
+        val libraryRow = row(libraryScroll, button("button.reload.libs") { rescanLibraries() })
 
         val buttons = JPanel(GridLayout(0, 2, JBUI.scale(4), JBUI.scale(4)))
         buttons.add(button("button.apply") { applyAndSync() })
@@ -106,6 +125,7 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
         buttons.add(button("button.deploy") { runGradle("deployBundle") })
         buttons.add(runButton)
         buttons.add(button("button.open") { openBundlesFolder() })
+        buttons.add(button("button.open.cache") { openLibraryCache() })
 
         val form = FormBuilder.createFormBuilder()
             .addComponent(bundleLabel)
@@ -115,7 +135,8 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
             .addLabeledComponent(FoundryBundle.message("label.jars"), jarScroll, true)
             .addComponent(status)
             .addSeparator(8)
-            .addLabeledComponent(FoundryBundle.message("label.bundles"), bundlesRow, true)
+            .addLabeledComponent(FoundryBundle.message("label.foundry"), foundryRow, true)
+            .addLabeledComponent(FoundryBundle.message("label.libraries"), libraryRow, true)
             .addLabeledComponent(FoundryBundle.message("label.prism"), prismExe, true)
             .addSeparator(8)
             .addComponent(buttons)
@@ -147,14 +168,48 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
         val cfg = FoundryConfig.load(projectDir)
         adjusting = true
         modsPath.text = cfg.modsPath
-        bundlesDir.text = cfg.bundlesDir
+        foundryDir.text = cfg.foundryDir
         prismExe.text = cfg.prismExe
         adjusting = false
 
         pendingSelection = cfg.modJars.ifEmpty { null }
+        pendingLibrarySelection = cfg.libraryJars.ifEmpty { null }
+
         rescanJars()
+        rescanLibraries()
         updateRunButton()
         detect()
+    }
+
+    private fun getFoundryDirPath(): Path {
+        val text = foundryDir.text.trim()
+        return if (text.isEmpty()) {
+            projectDir.resolve("run/FoundryEngine")
+        } else {
+            projectDir.resolve(text).normalize()
+        }
+    }
+
+    private fun getBundlesDirPath(): Path = getFoundryDirPath().resolve("bundles")
+
+    private fun getLibraryCachePath(): Path = getFoundryDirPath().resolve(".cache").resolve("libraries")
+
+    private fun openBundlesFolder() {
+        val dir = getBundlesDirPath()
+        if (Files.isDirectory(dir)) {
+            RevealFileAction.openDirectory(dir)
+        } else {
+            showNotification(FoundryBundle.message("notify.folder.missing", dir), NotificationType.WARNING)
+        }
+    }
+
+    private fun openLibraryCache() {
+        val dir = getLibraryCachePath()
+        if (Files.isDirectory(dir)) {
+            RevealFileAction.openDirectory(dir)
+        } else {
+            showNotification(FoundryBundle.message("notify.cache.missing", dir), NotificationType.WARNING)
+        }
     }
 
     private fun modsDirOrNull(): Path? {
@@ -170,10 +225,12 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
     private fun currentSelection(): List<String> =
         jarNames.filterIndexed { index, _ -> jarList.isItemSelected(index) }
 
+    private fun currentLibrarySelection(): List<String> =
+        libraryNames.filterIndexed { index, _ -> libraryList.isItemSelected(index) }
+
     private fun selectedPrismId(): String? =
         (instances.selectedItem as? InstanceDetector.Candidate)?.prismId
 
-    /** The run button launches through Prism when a Prism instance is selected, otherwise through Gradle. */
     private fun updateRunButton() {
         runButton.text = if (selectedPrismId() != null) {
             FoundryBundle.message("button.launch.prism")
@@ -182,7 +239,6 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
         }
     }
 
-    /** Keeps the instance combo box in sync when the mods path is typed or picked manually. */
     private fun selectMatchingInstance() {
         val current = modsDirOrNull()?.normalize()
         val match = detected.firstOrNull { current != null && it.modsDir.normalize() == current }
@@ -210,7 +266,7 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
                     .filter { it.endsWith(".jar", ignoreCase = true) }
                     .sortedWith(String.CASE_INSENSITIVE_ORDER)
             } catch (e: IOException) {
-                // unreadable folder: show an empty list
+                // unreadable folder
             }
         }
 
@@ -227,6 +283,34 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
             engine != null -> FoundryBundle.message("status.jars", jarNames.size, engine)
             else -> FoundryBundle.message("status.jars.noengine", jarNames.size)
         }
+    }
+
+    private fun rescanLibraries() {
+        val keep = pendingLibrarySelection ?: currentLibrarySelection()
+        pendingLibrarySelection = null
+
+        libraryNames.clear()
+        libraryList.clear()
+
+        val cacheDir = getLibraryCachePath()
+        if (Files.isDirectory(cacheDir)) {
+            try {
+                val names = Files.walk(cacheDir).use { stream ->
+                    stream.filter { Files.isRegularFile(it) && it.toString().endsWith(".jar", ignoreCase = true) }
+                        .map { cacheDir.relativize(it).toString().replace('\\', '/') }
+                        .toList()
+                }
+                libraryNames += names.sortedWith(String.CASE_INSENSITIVE_ORDER)
+            } catch (e: IOException) {
+                // unreadable folder
+            }
+        }
+
+        var selected = libraryNames.filter { it in keep }.toSet()
+        if (keep.isEmpty()) {
+            selected = libraryNames.toSet()
+        }
+        libraryNames.forEach { libraryList.addItem(it, it, it in selected) }
     }
 
     private fun detect() {
@@ -249,8 +333,9 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
     private fun save(): Boolean {
         val cfg = FoundryConfig(
             modsPath = modsPath.text.trim(),
-            bundlesDir = bundlesDir.text.trim(),
+            foundryDir = foundryDir.text.trim(),
             modJars = currentSelection(),
+            libraryJars = currentLibrarySelection(),
             prismExe = prismExe.text.trim(),
         )
         return try {
@@ -285,22 +370,23 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
         }
         adjusting = true
         modsPath.text = ""
-        bundlesDir.text = ""
+        foundryDir.text = ""
         prismExe.text = ""
         adjusting = false
         pendingSelection = null
+        pendingLibrarySelection = null
         rescanJars()
+        rescanLibraries()
         selectMatchingInstance()
         detect()
         syncGradle()
     }
 
-    private fun useInstanceBundlesDir() {
+    private fun useInstanceFoundryDir() {
         val parent = modsDirOrNull()?.parent ?: return
-        bundlesDir.text = parent.resolve("FoundryEngine").resolve("bundles").toString()
+        foundryDir.text = parent.resolve("FoundryEngine").toString()
     }
 
-    /** Runs a Gradle task; [afterSuccess] is invoked only if the task finished successfully. */
     private fun runGradle(task: String, afterSuccess: (() -> Unit)? = null) {
         if (!save()) return
         val settings = ExternalSystemTaskExecutionSettings().apply {
@@ -326,7 +412,6 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
         }
     }
 
-    /** Gradle `runClient` for dev runs; deploy + Prism command line for a selected Prism instance. */
     private fun runClient() {
         val instanceId = selectedPrismId()
         if (instanceId == null) {
@@ -340,8 +425,7 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
             return
         }
 
-        // The bundle has to land in the Prism instance, not in run/.
-        if (bundlesDir.text.isBlank()) useInstanceBundlesDir()
+        if (foundryDir.text.isBlank()) useInstanceFoundryDir()
 
         runGradle("deployBundle") {
             PrismLauncher.launch(exe, instanceId) { error ->
@@ -354,20 +438,6 @@ internal class FoundryPanel(private val project: Project) : JBPanel<FoundryPanel
                     showNotification(FoundryBundle.message("notify.prism.failed", error), NotificationType.ERROR)
                 }
             }
-        }
-    }
-
-    private fun openBundlesFolder() {
-        val text = bundlesDir.text.trim()
-        val dir = if (text.isEmpty()) {
-            projectDir.resolve("run/FoundryEngine/bundles")
-        } else {
-            projectDir.resolve(text).normalize()
-        }
-        if (Files.isDirectory(dir)) {
-            RevealFileAction.openDirectory(dir)
-        } else {
-            showNotification(FoundryBundle.message("notify.folder.missing", dir), NotificationType.WARNING)
         }
     }
 
