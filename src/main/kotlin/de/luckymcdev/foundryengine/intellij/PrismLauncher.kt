@@ -24,15 +24,15 @@ object PrismLauncher {
         when {
             SystemInfo.isWindows -> {
                 System.getenv("LOCALAPPDATA")?.let {
-                    candidates += Path.of(it, "Programs", "PrismLauncher", "prismlauncher.exe").toMutableList()
+                    candidates.add(Path.of(it, "Programs", "PrismLauncher", "prismlauncher.exe"))
                 }
                 System.getenv("ProgramFiles")?.let {
-                    candidates += Path.of(it, "PrismLauncher", "prismlauncher.exe").toMutableList()
+                    candidates.add(Path.of(it, "PrismLauncher", "prismlauncher.exe"))
                 }
             }
 
             SystemInfo.isMac -> {
-                candidates += Path.of("/Applications/Prism Launcher.app/Contents/MacOS/prismlauncher").toMutableList()
+                candidates.add(Path.of("/Applications/Prism Launcher.app/Contents/MacOS/prismlauncher"))
             }
         }
         candidates.firstOrNull { Files.isRegularFile(it) }?.let { return it }

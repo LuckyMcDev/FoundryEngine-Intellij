@@ -1,8 +1,6 @@
 <!-- Keep a Changelog guide -> https://keepachangelog.com -->
 
-# FoundryEngine-IntelliJ Changelog
-
-## [Unreleased]
+# 0.1.2
 
 - Add initial IntelliJ plugin implementation for FoundryEngine
 - Add project configuration management and persistent property handling
